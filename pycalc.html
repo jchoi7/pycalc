@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Python Calculator</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #58a6ff;
+    --ok: #3fb950;
+    --err: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+    padding: 32px 16px;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; font-weight: 600; }
+  .subtitle { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
+  .app { width: 100%; max-width: 680px; }
+
+  .terminal-wrap {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .terminal-header {
+    display: flex; align-items: center; gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px; color: var(--muted);
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; }
+  .dot.r { background: #f85149; } .dot.y { background: #d29922; } .dot.g { background: #3fb950; }
+
+  /* Single scrollable REPL: history + live input line */
+  .terminal {
+    height: 62vh;
+    min-height: 340px;
+    overflow-y: auto;
+    padding: 12px 14px;
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 14px;
+    line-height: 1.6;
+    cursor: text;
+  }
+  .line { white-space: pre-wrap; word-break: break-word; }
+  .line .prompt { color: var(--accent); user-select: none; }
+  .line .echo { color: var(--text); }
+  .line .result { color: var(--ok); }
+  .line .result.error { color: var(--err); }
+  .line .src { color: var(--muted); }
+
+  .input-line { display: flex; align-items: flex-start; }
+  #input {
+    flex: 1;
+    background: transparent;
+    color: var(--text);
+    border: none;
+    outline: none;
+    resize: none;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    line-height: 1.6;
+    overflow: hidden;
+    caret-color: var(--accent);
+  }
+
+  .hint { color: var(--muted); font-size: 12px; margin-top: 10px; }
+
+  .examples { margin-top: 20px; }
+  .examples h2 { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin: 0 0 10px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    background: #21262d;
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 6px 14px;
+    font-size: 12px;
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .chip:hover { border-color: var(--accent); color: var(--accent); }
+</style>
+</head>
+<body>
+  <h1>🐍 Python Calculator</h1>
+  <div class="subtitle">Python 문법으로 계산합니다 — 서버 없이 로컬에서 동작합니다</div>
+
+  <div class="app">
+    <div class="terminal-wrap">
+      <div class="terminal-header">
+        <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+        <span style="margin-left:6px">Python 3 — REPL</span>
+      </div>
+      <div class="terminal" id="terminal">
+        <div id="history"></div>
+        <div class="input-line">
+          <span class="prompt">&gt;&gt;&gt;&nbsp;</span>
+          <textarea id="input" rows="1" placeholder="식을 입력 후 Enter" spellcheck="false"></textarea>
+        </div>
+      </div>
+    </div>
+
+    <div class="hint">Enter: 실행 · ↑/↓: 입력 히스토리(100개) · Shift+Enter: 줄바꿈 · Tab: 들여쓰기 · 화면 기록 1000줄 유지</div>
+
+    <div class="examples">
+      <h2>예제</h2>
+      <div class="chips" id="chips"></div>
+    </div>
+  </div>
+
+<script>
+/* ============================================================
+ *  mini-python: 브라우저에서 동작하는 미니 Python 평가기
+ *  파일://로 열어도 동작하며 외부 의존성이 없습니다.
+ * ============================================================ */
+(function () {
+  "use strict";
+
+  /* ---------------- Lexer ---------------- */
+  const OPS = ["**", "//", "==", "!=", "<=", ">=", "->", "+", "-", "*", "/", "%",
+               "(", ")", "[", "]", ",", ":", ".", "<", ">", "="];
+
+  function tokenize(src) {
+    const tokens = [];
+    let i = 0;
+    const n = src.length;
+    while (i < n) {
+      const c = src[i];
+      if (c === "\n" || c === " " || c === "\t" || c === "\r") { i++; continue; }
+      if (c === "#") { while (i < n && src[i] !== "\n") i++; continue; }
+
+      const start = i;
+      // number literal (int / float)
+      if (/[0-9]/.test(c) || (c === "." && /[0-9]/.test(src[i + 1] || ""))) {
+        let j = i;
+        while (j < n && /[0-9_]/.test(src[j])) j++;
+        let isFloat = false;
+        if (src[j] === ".") {           // "1." is a valid Python float (1.0)
+          isFloat = true; j++;
+          while (j < n && /[0-9_]/.test(src[j])) j++;
+        }
+        if ((src[j] === "e" || src[j] === "E") &&
+            (/[0-9]/.test(src[j + 1] || "") ||
+             ((src[j + 1] === "+" || src[j + 1] === "-") && /[0-9]/.test(src[j + 2] || "")))) {
+          isFloat = true; j += 2;
+          while (j < n && /[0-9]/.test(src[j])) j++;
+        }
+        const raw = src.slice(i, j).replace(/_/g, "");
+        tokens.push({ type: "NUMBER", value: raw, isFloat, start, end: j });
+        i = j; continue;
+      }
+
+      // name / keyword
+      if (/[A-Za-z_]/.test(c)) {
+        let j = i;
+        while (j < n && /[A-Za-z0-9_]/.test(src[j])) j++;
+        tokens.push({ type: "NAME", value: src.slice(i, j), start, end: j });
+        i = j; continue;
+      }
+
+      // string literal
+      if (c === '"' || c === "'") {
+        let j = i + 1, val = "";
+        while (j < n && src[j] !== c) {
+          if (src[j] === "\\") {
+            const nx = src[j + 1];
+            if (nx === "n") val += "\n";
+            else if (nx === "t") val += "\t";
+            else if (nx === "\\") val += "\\";
+            else if (nx === c) val += c;
+            else val += nx;
+            j += 2;
+          } else { val += src[j]; j++; }
+        }
+        if (j >= n) throw new Error("문자열 리터럴이 닫히지 않았습니다");
+        tokens.push({ type: "STRING", value: val, start, end: j + 1 });
+        i = j + 1; continue;
+      }
+
+      let matched = null;
+      for (const op of OPS) {
+        if (src.startsWith(op, i)) { matched = op; break; }
+      }
+      if (!matched) throw new Error("예상치 못한 문자: '" + c + "'");
+      tokens.push({ type: "OP", value: matched, start, end: i + matched.length });
+      i += matched.length;
+    }
+    return tokens;
+  }
+
+  /* ---------------- Parser (recursive descent → AST) ---------------- */
+  function parse(src) {
+    const tokens = tokenize(src);
+    let pos = 0;
+    const peek = () => tokens[pos] || null;
+    const next = () => tokens[pos++];
+    const at = (val) => { const t = peek(); return t !== null && t.value === val; };
+    function expect(val) {
+      if (!at(val)) {
+        const t = peek();
+        throw new Error("'" + val + "'이(가) 필요한데 '" + (t ? t.value : "입력 끝") + "'이(가) 발견되었습니다");
+      }
+      return next();
+    }
+
+    function parseExpr() { return parseTernary(); }
+
+    function parseTernary() {
+      const node = parseOr();
+      if (at("if") && peek().type === "NAME") {
+        next();
+        const cond = parseOr();
+        if (!at("else")) throw new Error("삼항 연산에 'else'가 필요합니다");
+        next();
+        return { type: "Ternary", cond, body: node, other: parseTernary() };
+      }
+      return node;
+    }
+    function parseOr() {
+      let left = parseAnd();
+      while (at("or")) { next(); left = { type: "BoolOp", op: "or", left, right: parseAnd() }; }
+      return left;
+    }
+    function parseAnd() {
+      let left = parseNot();
+      while (at("and")) { next(); left = { type: "BoolOp", op: "and", left, right: parseNot() }; }
+      return left;
+    }
+    function parseNot() {
+      if (at("not")) { next(); return { type: "Unary", op: "not", operand: parseNot() }; }
+      return parseComparison();
+    }
+    const CMP_OPS = new Set(["==", "!=", "<", ">", "<=", ">=", "in"]);
+    function parseComparison() {
+      let left = parseArith();
+      while (peek() && CMP_OPS.has(peek().value)) {
+        const op = next().value;
+        left = { type: "Compare", op, left, right: parseArith() };
+      }
+      return left;
+    }
+    function parseArith() {
+      let left = parseTerm();
+      while (peek() && (at("+") || at("-"))) {
+        const op = next().value;
+        left = { type: "BinOp", op, left, right: parseTerm() };
+      }
+      return left;
+    }
+    function parseTerm() {
+      let left = parseFactor();
+      while (peek() && ["*", "/", "//", "%"].includes(peek().value)) {
+        const op = next().value;
+        left = { type: "BinOp", op, left, right: parseFactor() };
+      }
+      return left;
+    }
+    function parseFactor() {
+      const left = parseUnary();
+      if (at("**")) { next(); return { type: "BinOp", op: "**", left, right: parseFactor() }; } // right-assoc
+      return left;
+    }
+    function parseUnary() {
+      if (peek() && (at("-") || at("+"))) {
+        const op = next().value;
+        return { type: "Unary", op, operand: parseUnary() };
+      }
+      // C-style cast: (int)expr / (float)expr
+      if (at("(") && tokens[pos + 1] && tokens[pos + 1].type === "NAME" &&
+          (tokens[pos + 1].value === "int" || tokens[pos + 1].value === "float") &&
+          tokens[pos + 2] && tokens[pos + 2].type === "OP" && tokens[pos + 2].value === ")") {
+        next();                    // '('
+        const kind = next().value; // 'int' | 'float'
+        next();                    // ')'
+        return { type: "Cast", kind, operand: parseUnary() };
+      }
+      return parsePostfix();
+    }
+    function parsePostfix() {
+      let node = parseAtom();
+      for (;;) {
+        if (at(".")) {
+          next();
+          const t = next();
+          if (!t || t.type !== "NAME") throw new Error("속성 이름이 필요합니다");
+          node = { type: "Attribute", obj: node, attr: t.value };
+        } else if (at("(")) {
+          next();
+          const args = [];
+          if (!at(")")) {
+            args.push(parseExpr());
+            while (at(",")) { next(); if (at(")")) break; args.push(parseExpr()); }
+          }
+          expect(")");
+          node = { type: "Call", func: node, args };
+        } else if (at("[")) {
+          next();
+          const index = parseExpr();
+          expect("]");
+          node = { type: "Subscript", obj: node, index };
+        } else break;
+      }
+      return node;
+    }
+    function parseAtom() {
+      const t = peek();
+      if (!t) throw new Error("입력이 불완전합니다");
+      if (t.type === "NUMBER") { next(); return { type: "Num", raw: t.value, isFloat: t.isFloat }; }
+      if (t.type === "STRING") { next(); return { type: "Str", value: t.value }; }
+      if (t.type === "NAME") {
+        if (t.value === "True") { next(); return { type: "Const", value: true }; }
+        if (t.value === "False") { next(); return { type: "Const", value: false }; }
+        if (t.value === "None") { next(); return { type: "Const", value: null }; }
+        next();
+        return { type: "Name", id: t.value };
+      }
+      if (at("(")) {
+        next();
+        const elts = [];
+        if (!at(")")) {
+          elts.push(parseExpr());
+          while (at(",")) { next(); if (at(")")) break; elts.push(parseExpr()); }
+        }
+        expect(")");
+        return { type: "Tuple", elts };
+      }
+      if (at("[")) {
+        next();
+        const elts = [];
+        if (!at("]")) {
+          elts.push(parseExpr());
+          while (at(",")) { next(); if (at("]")) break; elts.push(parseExpr()); }
+        }
+        expect("]");
+        return { type: "List", elts };
+      }
+      throw new Error("예상치 못한 토큰: '" + t.value + "'");
+    }
+
+    // statements: one expression per line, optionally `name = expr`
+    const statements = [];
+    while (peek()) {
+      const stmtStart = pos;
+      let target = null;
+      // look-ahead: NAME '=' (not '==') at statement start
+      if (peek().type === "NAME" && tokens[pos + 1] && tokens[pos + 1].value === "=" && tokens[pos + 1].type === "OP") {
+        target = next().value;
+        next(); // '='
+      }
+      const expr = parseExpr();
+      const stmtEnd = peek() ? peek().start : src.length;
+      statements.push({ target, expr, srcText: src.slice(tokens[stmtStart].start, stmtEnd).trim() });
+      if (at(";")) next();
+    }
+    if (statements.length === 0) throw new Error("식이 비어 있습니다");
+    return statements;
+  }
+
+  /* ---------------- Builtins ---------------- */
+  function gcd(a, b) { a = BigInt(a); b = BigInt(b); while (b) { const t = a % b; a = b; b = t; } return Number(a < 0n ? -a : a); }
+  function lcm(a, b) { if (a === 0 || b === 0) return 0; return Number(BigInt(a) / BigInt(gcd(a, b)) * BigInt(b)); }
+  function factorial(n) {
+    n = Math.round(n);
+    if (n < 0) throw new Error("factorial(): 음수는 계산할 수 없습니다");
+    if (n > 170) throw new Error("factorial(): 너무 큰 값입니다 (최대 170!)");
+    let r = 1n;
+    for (let k = 2n; k <= BigInt(n); k++) r *= k;
+    return r <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(r) : r;
+  }
+  function comb(n, k) { n = BigInt(n); k = BigInt(k); let r = 1n; for (let i = 0n; i < k; i++) r = r * (n - i) / (i + 1n); return Number(r); }
+  function perm(n, k) { n = BigInt(n); k = BigInt(k); let r = 1n; for (let i = 0n; i < k; i++) r *= (n - i); return Number(r); }
+
+  const MATH_NS = {
+    pi: Math.PI, e: Math.E, tau: Math.PI * 2, inf: Infinity, nan: NaN,
+    sqrt: Math.sqrt, abs: Math.abs, pow: Math.pow, log: Math.log,
+    log2: Math.log2, log10: Math.log10, exp: Math.exp,
+    sin: Math.sin, cos: Math.cos, tan: Math.tan,
+    asin: Math.asin, acos: Math.acos, atan: Math.atan, atan2: Math.atan2,
+    floor: Math.floor, ceil: Math.ceil, round: Math.round, trunc: Math.trunc,
+    hypot: Math.hypot, degrees: (r) => r * 180 / Math.PI, radians: (d) => d * Math.PI / 180,
+  };
+
+  function makeEnv() {
+    const env = Object.create(null);
+    // builtins
+    env["abs"] = Math.abs; env["min"] = Math.min; env["max"] = Math.max;
+    env["round"] = (x, nd) => {
+      if (nd === undefined) return Math.round(x);
+      const f = Math.pow(10, nd);
+      return Math.round(x * f) / f;
+    };
+    env["sum"] = (xs) => xs.reduce((a, b) => a + b, 0);
+    env["len"] = (x) => typeof x === "string" || Array.isArray(x) ? x.length : (() => { throw new Error("len(): 대상이 없습니다"); })();
+    env["int"] = (x) => typeof x === "bigint" ? x : Math.trunc(Number(x));
+    env["float"] = (x) => Number(x);
+    env["str"] = (x) => pyRepr(x).replace(/^'|'$/g, "");
+    env["bool"] = (x) => !!x;
+    env["sorted"] = (xs) => [...xs].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+    env["pow"] = Math.pow;
+    env["gcd"] = gcd; env["lcm"] = lcm;
+    env["factorial"] = factorial;
+    env["comb"] = comb; env["perm"] = perm;
+    // math module as attribute access: math.sqrt(...)
+    env["math"] = MATH_NS;
+    return env;
+  }
+
+  /* ---------------- Runtime ---------------- */
+  // Tracks whether the most recent evaluated value was a float (Python prints
+  // integer-valued floats as "12.0", ints as "12").
+  let lastFloat = false;
+
+  function pyRepr(v, isFloat) {
+    if (v === null) return "None";
+    if (v === true) return "True";
+    if (v === false) return "False";
+    if (typeof v === "string") return "'" + v.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n") + "'";
+    if (typeof v === "bigint") return v.toString();
+    if (typeof v === "number") {
+      if (Number.isNaN(v)) return "nan";
+      if (v === Infinity) return "inf";
+      if (v === -Infinity) return "-inf";
+      const s = String(v);
+      if (isFloat && /^[0-9]+$/.test(s)) return s + ".0"; // 12 -> 12.0
+      return s;
+    }
+    if (Array.isArray(v)) return "[" + v.map(x => pyRepr(x)).join(", ") + "]";
+    return String(v);
+  }
+
+  function pyEqual(a, b) {
+    if (a === b) return true;
+    if ((typeof a === "bigint") !== (typeof b === "bigint")) return false; // 2 != 2.0? Python says equal, but keep simple & predictable
+    if (typeof a === "bigint") return a === b;
+    return false;
+  }
+
+  function pyNeg(v) { return typeof v === "bigint" ? -v : -v; }
+  function pyAdd(a, b) {
+    if (typeof a === "string" || typeof b === "string") return String(a) + String(b);
+    if (typeof a === "bigint" || typeof b === "bigint") return BigInt(a) + BigInt(b);
+    const r = a + b;
+    if (Number.isInteger(r) && !Number.isSafeInteger(r)) return BigInt(a) + BigInt(b);
+    return r;
+  }
+  function pySub(a, b) {
+    if (typeof a === "bigint" || typeof b === "bigint") return BigInt(a) - BigInt(b);
+    const r = a - b;
+    if (Number.isInteger(r) && !Number.isSafeInteger(r)) return BigInt(a) - BigInt(b);
+    return r;
+  }
+  function pyMul(a, b) {
+    if (typeof a === "string" && typeof b === "number") return a.repeat(Math.max(0, b));
+    if (typeof b === "string" && typeof a === "number") return b.repeat(Math.max(0, a));
+    if (typeof a === "bigint" || typeof b === "bigint") return BigInt(a) * BigInt(b);
+    const r = a * b;
+    if (Number.isInteger(r) && !Number.isSafeInteger(r)) return BigInt(a) * BigInt(b);
+    return r;
+  }
+  function isIntValue(v) {
+    return typeof v === "bigint" || (typeof v === "number" && Number.isInteger(v));
+  }
+  function pyDiv(a, b, asFloat) {
+    if (b === 0) throw new Error("ZeroDivisionError: 0으로 나눌 수 없습니다");
+    // int / int -> integer result (floor division, like //);
+    // float involved anywhere (asFloat) -> float result
+    if (!asFloat && isIntValue(a) && isIntValue(b)) return pyFloorDiv(a, b);
+    return a / b;
+  }
+  function pyFloorDiv(a, b) {
+    if (b === 0) throw new Error("ZeroDivisionError: 0으로 나눌 수 없습니다");
+    if (typeof a === "bigint" || typeof b === "bigint") {
+      let q = BigInt(a) / BigInt(b);
+      if (q < 0n && BigInt(a) % BigInt(b) !== 0n) q -= 1n; // floor toward -inf
+      return q;
+    }
+    return Math.floor(a / b);
+  }
+  function pyMod(a, b) {
+    if (b === 0) throw new Error("ZeroDivisionError: 0으로 나눌 수 없습니다");
+    if (typeof a === "bigint" || typeof b === "bigint") {
+      let r = BigInt(a) % BigInt(b);
+      if (r !== 0n && (r < 0n) !== (BigInt(b) < 0n)) r += BigInt(b);
+      return r;
+    }
+    let r = a % b;
+    if (r !== 0 && (r < 0) !== (b < 0)) r += b; // Python's % sign follows divisor
+    return r;
+  }
+  function pyPow(a, b) {
+    if ((typeof a === "bigint") && (typeof b === "bigint")) {
+      if (b < 0n) throw new Error("정수의 음수 거듭제곱은 float 결과를 만들 수 없습니다");
+      return a ** b;
+    }
+    // integer base with non-negative integer exponent: keep exact precision
+    if (Number.isInteger(a) && Number.isInteger(b) && b >= 0) {
+      const approx = Math.pow(a, b);
+      if (Number.isSafeInteger(approx)) return approx;
+      return BigInt(a) ** BigInt(b);
+    }
+    return Math.pow(a, b);
+  }
+  function pyCompare(op, a, b) {
+    switch (op) {
+      case "==": return pyEqual(a, b);
+      case "!=": return !pyEqual(a, b);
+      case "<": return a < b;
+      case ">": return a > b;
+      case "<=": return a <= b;
+      case ">=": return a >= b;
+      case "in":
+        if (typeof b === "string") return b.includes(String(a));
+        if (Array.isArray(b)) return b.some(x => pyEqual(x, a));
+        throw new Error("TypeError: 'in' 대상이 시퀀스가 아닙니다");
+      default: throw new Error("알 수 없는 비교 연산: " + op);
+    }
+  }
+
+  function evaluate(node, env) {
+    switch (node.type) {
+      case "Num": {
+        if (node.isFloat) { lastFloat = true; return parseFloat(node.raw); }
+        lastFloat = false;
+        const v = node.raw;
+        if (/^\d+$/.test(v) && !Number.isSafeInteger(Number(v))) return BigInt(v); // keep precision
+        return Number(v);
+      }
+      case "Str": return node.value;
+      case "Const": return node.value;
+      case "Name": {
+        if (!(node.id in env)) throw new Error("NameError: 이름 '" + node.id + "'을(를) 찾을 수 없습니다");
+        const v = env[node.id];
+        lastFloat = floatNames.has(node.id) || (typeof v === "number" && !Number.isInteger(v));
+        return v;
+      }
+      case "Tuple": return node.elts.map(e => evaluate(e, env)); // tuple → array
+      case "List": return node.elts.map(e => evaluate(e, env));
+      case "BinOp": {
+        const l = evaluate(node.left, env); const lfL = lastFloat;
+        const r = evaluate(node.right, env); const lfR = lastFloat;
+        lastFloat = lfL || lfR ||
+          (node.op === "**" && (typeof r !== "number" || !Number.isInteger(r) || r < 0));
+        switch (node.op) {
+          case "+": return pyAdd(l, r);
+          case "-": return pySub(l, r);
+          case "*": return pyMul(l, r);
+          case "/": return pyDiv(l, r, lfL || lfR);
+          case "//": return pyFloorDiv(l, r);
+          case "%": return pyMod(l, r);
+          case "**": return pyPow(l, r);
+          default: throw new Error("알 수 없는 연산: " + node.op);
+        }
+      }
+      case "Unary": {
+        const v = evaluate(node.operand, env);
+        if (node.op === "not") return !v;
+        if (node.op === "-") return pyNeg(v);
+        return +v;
+      }
+      case "Cast": {
+        const v = evaluate(node.operand, env);
+        if (node.kind === "int") {
+          if (typeof v === "boolean") { lastFloat = false; return v ? 1 : 0; }
+          if (typeof v === "bigint") { lastFloat = false; return v; }
+          if (typeof v === "number") { lastFloat = false; return Math.trunc(v); }
+          if (typeof v === "string") {
+            const n = parseInt(v, 10);
+            if (Number.isNaN(n)) throw new Error("ValueError: 정수로 변환할 수 없는 문자열: " + pyRepr(v));
+            lastFloat = false;
+            return n;
+          }
+          throw new Error("TypeError: int()로 변환할 수 없는 값: " + pyRepr(v));
+        }
+        // float cast
+        if (typeof v === "bigint") { lastFloat = true; return Number(v); }
+        if (typeof v === "number") { lastFloat = true; return v; }
+        if (typeof v === "string") {
+          const f = parseFloat(v);
+          if (Number.isNaN(f)) throw new Error("ValueError: 실수로 변환할 수 없는 문자열: " + pyRepr(v));
+          lastFloat = true;
+          return f;
+        }
+        throw new Error("TypeError: float()로 변환할 수 없는 값: " + pyRepr(v));
+      }
+      case "BoolOp": {
+        const l = evaluate(node.left, env);
+        if (node.op === "and") return l ? evaluate(node.right, env) : l;
+        return l ? l : evaluate(node.right, env); // Python's `or` short-circuits, returns operand
+      }
+      case "Compare": {
+        const l = evaluate(node.left, env);
+        const r = evaluate(node.right, env);
+        return pyCompare(node.op, l, r);
+      }
+      case "Ternary": {
+        const c = evaluate(node.cond, env);
+        return c ? evaluate(node.body, env) : evaluate(node.other, env);
+      }
+      case "Call": {
+        const fn = evaluate(node.func, env);
+        if (typeof fn !== "function") throw new Error("TypeError: 호출할 수 없는 값: " + pyRepr(fn));
+        const args = node.args.map(a => evaluate(a, env));
+        const result = fn(...args);
+        const fromMath = node.func.type === "Attribute" && node.func.obj.type === "Name" && node.func.obj.id === "math";
+        lastFloat = fromMath || (typeof result === "number" && !Number.isInteger(result));
+        return result;
+      }
+      case "Attribute": {
+        const obj = evaluate(node.obj, env);
+        if (obj && typeof obj === "object" && !Array.isArray(obj) && node.attr in obj) {
+          const v = obj[node.attr];
+          lastFloat = typeof v === "number" && !Number.isInteger(v);
+          return v;
+        }
+        throw new Error("AttributeError: 속성 '" + node.attr + "'을(를) 찾을 수 없습니다");
+      }
+      case "Subscript": {
+        const obj = evaluate(node.obj, env);
+        const idx = evaluate(node.index, env);
+        if (typeof obj === "string" || Array.isArray(obj)) {
+          let i = typeof idx === "bigint" ? Number(idx) : idx;
+          if (i < 0) i += obj.length;
+          if (i < 0 || i >= obj.length) throw new Error("IndexError: 인덱스 범위 초과");
+          return obj[i];
+        }
+        throw new Error("TypeError: 인덱싱할 수 없는 값: " + pyRepr(obj));
+      }
+      default: throw new Error("구현되지 않은 노드: " + node.type);
+    }
+  }
+
+  /* Persistent REPL environment — variables survive across runs */
+  const ENV = makeEnv();
+  // JS can't tell 5.0 from 5, so we track which variables hold floats
+  const floatNames = new Set();
+
+  /* Execute parsed statements; each line's value is reported like a REPL */
+  function run(src) {
+    const statements = parse(src);
+    const outputs = [];
+    for (const st of statements) {
+      const value = evaluate(st.expr, ENV);
+      const isFloat = lastFloat;
+      if (st.target) {
+        ENV[st.target] = value;
+        if (isFloat && typeof value === "number") floatNames.add(st.target);
+        else floatNames.delete(st.target);
+      }
+      outputs.push({ expr: st.srcText, value, isFloat });
+    }
+    return { outputs };
+  }
+
+  /* ---------------- UI ---------------- */
+  const input = document.getElementById("input");
+  const terminal = document.getElementById("terminal");
+  const historyEl = document.getElementById("history");
+  const chips = document.getElementById("chips");
+
+  const MAX_LINES = 1000;
+  let lineCount = 0;
+
+  const EXAMPLES = [
+    "2 + 3 * 4",
+    "(2 + 3) * 4",
+    "2 ** 10",
+    "17 // 5",
+    "-17 // 5",
+    "17 % 5",
+    "5 / 2",
+    "5. / 2",
+    "(int)3.9",
+    "(float)3",
+    "x = 10\nx * x + 2 * x + 1",
+    "math.pi",
+    "math.sqrt(144)",
+    "factorial(10)",
+    "abs(-42)",
+    "round(3.14159, 2)",
+    "max(3, 7, 2)",
+    "sum([1, 2, 3, 4, 5])",
+    "'hello' + ' ' + 'world'",
+    "'abc' * 3",
+    "2 ** 0.5",
+    "gcd(48, 36)",
+    "True and not False",
+    "[1, 2, 3][0]",
+    "10 > 5",
+  ];
+
+  function renderExamples() {
+    for (const ex of EXAMPLES) {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.textContent = ex;
+      chip.addEventListener("click", () => {
+        input.value = ex;
+        input.focus();
+        runAndRender(); // echoes into history and clears the input
+      });
+      chips.appendChild(chip);
+    }
+  }
+
+  // Hexadecimal of the integer part, Python-style (15.1 → 0xf, -15 → -0xf)
+  function hexOfIntPart(v) {
+    if (typeof v === "bigint") {
+      return (v < 0n ? "-0x" : "0x") + (v < 0n ? -v : v).toString(16);
+    }
+    if (typeof v !== "number" || !Number.isFinite(v)) return null;
+    const t = Math.trunc(v);
+    if (!Number.isFinite(t)) return null;
+    return (t < 0 ? "-0x" : "0x") + BigInt(Math.abs(t)).toString(16);
+  }
+
+  function scrollToEnd() {
+    terminal.scrollTop = terminal.scrollHeight;
+  }
+
+  function autoResize() {
+    input.style.height = "auto";
+    input.style.height = input.scrollHeight + "px";
+  }
+
+  function trimHistory() {
+    // keep at most MAX_LINES rendered lines, dropping the oldest first
+    while (lineCount > MAX_LINES && historyEl.firstChild) {
+      lineCount -= historyEl.firstChild.__lines || 1;
+      historyEl.removeChild(historyEl.firstChild);
+    }
+  }
+
+  function appendLine(node, lineSpan) {
+    node.__lines = lineSpan;
+    historyEl.appendChild(node);
+    lineCount += lineSpan;
+    trimHistory();
+  }
+
+  function appendEntry(expr, value, isError, isFloat) {
+    // echo line: ">>> expr"
+    if (expr !== null && expr !== undefined) {
+      const echo = document.createElement("div");
+      echo.className = "line";
+      const prompt = document.createElement("span");
+      prompt.className = "prompt";
+      prompt.textContent = ">>> ";
+      const echoText = document.createElement("span");
+      echoText.className = "src";
+      echoText.textContent = expr;
+      echo.appendChild(prompt);
+      echo.appendChild(echoText);
+      appendLine(echo, expr.split("\n").length);
+    }
+    // result line
+    const res = document.createElement("div");
+    res.className = "line";
+    const resText = document.createElement("span");
+    resText.className = "result" + (isError ? " error" : "");
+    let text = isError ? value : pyRepr(value, isFloat);
+    if (!isError && (typeof value === "number" || typeof value === "bigint")) {
+      const hex = hexOfIntPart(value);
+      if (hex !== null) text += " (" + hex + ")";
+    }
+    resText.textContent = text;
+    res.appendChild(resText);
+    appendLine(res, 1);
+  }
+
+  function runAndRender() {
+    const src = input.value;
+    if (!src.trim()) return;
+    histPush(src); // remember even if it errors, like a real REPL
+    try {
+      const { outputs } = run(src);
+      // print the value of each expression statement (like a REPL showing last value per line)
+      for (const o of outputs) {
+        appendEntry(o.expr, o.value, false, o.isFloat);
+      }
+    } catch (e) {
+      appendEntry(src.trim(), String(e.message || e), true);
+    }
+    input.value = "";
+    autoResize();
+    scrollToEnd();
+  }
+
+  /* ----- input history (arrow up/down, like a real REPL) ----- */
+  const MAX_HISTORY = 100;
+  const histBuf = [];
+  let histIndex = 0; // histBuf.length means "typing a new line"
+
+  function histPush(src) {
+    histBuf.push(src);
+    if (histBuf.length > MAX_HISTORY) histBuf.shift();
+    histIndex = histBuf.length;
+  }
+
+  function histRecall(direction) { // -1 = up (older), +1 = down (newer)
+    if (histBuf.length === 0) return false;
+    if (direction < 0) {
+      if (histIndex === 0) return false;               // already at oldest
+      histIndex = histIndex === histBuf.length ? histBuf.length - 1 : histIndex - 1;
+    } else {
+      if (histIndex === histBuf.length) return false;  // already at newest
+      histIndex += 1;
+    }
+    input.value = histIndex === histBuf.length ? "" : histBuf[histIndex];
+    const len = input.value.length;
+    input.setSelectionRange(len, len);                 // caret at end
+    autoResize();
+    scrollToEnd();
+    return true;
+  }
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      runAndRender();
+      return;
+    }
+    if (e.key === "Tab") {
+      e.preventDefault();
+      insertAtCursor("    ");
+      autoResize();
+      scrollToEnd();
+      return;
+    }
+    // arrow-key history recall: single-line input only, so multi-line
+    // editing keeps normal caret movement
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (input.value.includes("\n")) return;
+      if (histRecall(e.key === "ArrowUp" ? -1 : 1)) e.preventDefault();
+    }
+  });
+  input.addEventListener("input", () => {
+    histIndex = histBuf.length; // typing resets to "new line" mode
+    autoResize();
+    scrollToEnd();
+  });
+
+  // clicking anywhere in the terminal focuses the input (like a real console)
+  terminal.addEventListener("mousedown", (e) => {
+    if (e.target !== input) {
+      e.preventDefault();
+      const sel = window.getSelection();
+      if (sel) sel.removeAllRanges();
+      input.focus();
+      // place caret at end
+      const len = input.value.length;
+      input.setSelectionRange(len, len);
+    }
+  });
+
+  function insertAtCursor(text) {
+    const s = input.selectionStart, e = input.selectionEnd;
+    input.value = input.value.slice(0, s) + text + input.value.slice(e);
+    input.selectionStart = input.selectionEnd = s + text.length;
+  }
+
+  renderExamples();
+  input.focus();
+})();
+</script>
+</body>
+</html>
