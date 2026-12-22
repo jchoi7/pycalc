@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -100,7 +100,7 @@
 </head>
 <body>
   <h1>🐍 Python Calculator</h1>
-  <div class="subtitle">Python 문법으로 계산합니다 — 서버 없이 로컬에서 동작합니다</div>
+  <div class="subtitle">Calculate with Python syntax — runs locally without a server</div>
 
   <div class="app">
     <div class="terminal-wrap">
@@ -112,23 +112,23 @@
         <div id="history"></div>
         <div class="input-line">
           <span class="prompt">&gt;&gt;&gt;&nbsp;</span>
-          <textarea id="input" rows="1" placeholder="식을 입력 후 Enter" spellcheck="false"></textarea>
+          <textarea id="input" rows="1" placeholder="Type an expression, then press Enter" spellcheck="false"></textarea>
         </div>
       </div>
     </div>
 
-    <div class="hint">Enter: 실행 · ↑/↓: 입력 히스토리(100개) · Shift+Enter: 줄바꿈 · Tab: 들여쓰기 · 화면 기록 1000줄 유지</div>
+    <div class="hint">Enter: run · ↑/↓: input history (100) · Shift+Enter: newline · Tab: indent · keeps 1000 lines</div>
 
     <div class="examples">
-      <h2>예제</h2>
+      <h2>Examples</h2>
       <div class="chips" id="chips"></div>
     </div>
   </div>
 
 <script>
 /* ============================================================
- *  mini-python: 브라우저에서 동작하는 미니 Python 평가기
- *  파일://로 열어도 동작하며 외부 의존성이 없습니다.
+ *  mini-python: a mini Python evaluator that runs in the browser
+ *  Works when opened via file:// with no external dependencies.
  * ============================================================ */
 (function () {
   "use strict";
@@ -149,6 +149,22 @@
       const start = i;
       // number literal (int / float)
       if (/[0-9]/.test(c) || (c === "." && /[0-9]/.test(src[i + 1] || ""))) {
+        // Base-prefixed integer literal: 0x/0X hex, 0b/0B binary, 0o/0O octal
+        if (c === "0" && /[xXbBoO]/.test(src[i + 1] || "")) {
+          const p = src[i + 1].toLowerCase();
+          const base = p === "x" ? 16 : p === "b" ? 2 : 8;
+          const digit = base === 16 ? /[0-9a-fA-F_]/ : base === 2 ? /[01_]/ : /[0-7_]/;
+          let j = i + 2;
+          while (j < n && digit.test(src[j])) j++;
+          if (j === i + 2) throw new Error("Invalid numeric literal: '" + src.slice(i, j + 1) + "'");
+          const raw = src.slice(i + 2, j).replace(/_/g, "");
+          const after = src[j] || "";
+          if (after && /[A-Za-z0-9_]/.test(after)) {
+            throw new Error("Invalid numeric literal: '" + src.slice(i, j + 1) + "'");
+          }
+          tokens.push({ type: "NUMBER", value: raw, base, isFloat: false, start, end: j });
+          i = j; continue;
+        }
         let j = i;
         while (j < n && /[0-9_]/.test(src[j])) j++;
         let isFloat = false;
@@ -189,7 +205,7 @@
             j += 2;
           } else { val += src[j]; j++; }
         }
-        if (j >= n) throw new Error("문자열 리터럴이 닫히지 않았습니다");
+        if (j >= n) throw new Error("String literal is not closed");
         tokens.push({ type: "STRING", value: val, start, end: j + 1 });
         i = j + 1; continue;
       }
@@ -198,7 +214,7 @@
       for (const op of OPS) {
         if (src.startsWith(op, i)) { matched = op; break; }
       }
-      if (!matched) throw new Error("예상치 못한 문자: '" + c + "'");
+      if (!matched) throw new Error("Unexpected character: '" + c + "'");
       tokens.push({ type: "OP", value: matched, start, end: i + matched.length });
       i += matched.length;
     }
@@ -215,7 +231,7 @@
     function expect(val) {
       if (!at(val)) {
         const t = peek();
-        throw new Error("'" + val + "'이(가) 필요한데 '" + (t ? t.value : "입력 끝") + "'이(가) 발견되었습니다");
+        throw new Error("Expected '" + val + "', found '" + (t ? t.value : "end of input") + "'");
       }
       return next();
     }
@@ -227,7 +243,7 @@
       if (at("if") && peek().type === "NAME") {
         next();
         const cond = parseOr();
-        if (!at("else")) throw new Error("삼항 연산에 'else'가 필요합니다");
+        if (!at("else")) throw new Error("Ternary expression requires 'else'");
         next();
         return { type: "Ternary", cond, body: node, other: parseTernary() };
       }
@@ -299,7 +315,7 @@
         if (at(".")) {
           next();
           const t = next();
-          if (!t || t.type !== "NAME") throw new Error("속성 이름이 필요합니다");
+          if (!t || t.type !== "NAME") throw new Error("Attribute name required");
           node = { type: "Attribute", obj: node, attr: t.value };
         } else if (at("(")) {
           next();
@@ -321,8 +337,8 @@
     }
     function parseAtom() {
       const t = peek();
-      if (!t) throw new Error("입력이 불완전합니다");
-      if (t.type === "NUMBER") { next(); return { type: "Num", raw: t.value, isFloat: t.isFloat }; }
+      if (!t) throw new Error("Incomplete input");
+      if (t.type === "NUMBER") { next(); return { type: "Num", raw: t.value, isFloat: t.isFloat, base: t.base }; }
       if (t.type === "STRING") { next(); return { type: "Str", value: t.value }; }
       if (t.type === "NAME") {
         if (t.value === "True") { next(); return { type: "Const", value: true }; }
@@ -351,7 +367,7 @@
         expect("]");
         return { type: "List", elts };
       }
-      throw new Error("예상치 못한 토큰: '" + t.value + "'");
+      throw new Error("Unexpected token: '" + t.value + "'");
     }
 
     // statements: one expression per line, optionally `name = expr`
@@ -369,7 +385,7 @@
       statements.push({ target, expr, srcText: src.slice(tokens[stmtStart].start, stmtEnd).trim() });
       if (at(";")) next();
     }
-    if (statements.length === 0) throw new Error("식이 비어 있습니다");
+    if (statements.length === 0) throw new Error("Expression is empty");
     return statements;
   }
 
@@ -378,8 +394,8 @@
   function lcm(a, b) { if (a === 0 || b === 0) return 0; return Number(BigInt(a) / BigInt(gcd(a, b)) * BigInt(b)); }
   function factorial(n) {
     n = Math.round(n);
-    if (n < 0) throw new Error("factorial(): 음수는 계산할 수 없습니다");
-    if (n > 170) throw new Error("factorial(): 너무 큰 값입니다 (최대 170!)");
+    if (n < 0) throw new Error("factorial(): negative numbers are not allowed");
+    if (n > 170) throw new Error("factorial(): value too large (max 170!)");
     let r = 1n;
     for (let k = 2n; k <= BigInt(n); k++) r *= k;
     return r <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(r) : r;
@@ -407,7 +423,7 @@
       return Math.round(x * f) / f;
     };
     env["sum"] = (xs) => xs.reduce((a, b) => a + b, 0);
-    env["len"] = (x) => typeof x === "string" || Array.isArray(x) ? x.length : (() => { throw new Error("len(): 대상이 없습니다"); })();
+    env["len"] = (x) => typeof x === "string" || Array.isArray(x) ? x.length : (() => { throw new Error("len(): object has no length"); })();
     env["int"] = (x) => typeof x === "bigint" ? x : Math.trunc(Number(x));
     env["float"] = (x) => Number(x);
     env["str"] = (x) => pyRepr(x).replace(/^'|'$/g, "");
@@ -478,14 +494,14 @@
     return typeof v === "bigint" || (typeof v === "number" && Number.isInteger(v));
   }
   function pyDiv(a, b, asFloat) {
-    if (b === 0) throw new Error("ZeroDivisionError: 0으로 나눌 수 없습니다");
+    if (b === 0) throw new Error("ZeroDivisionError: cannot divide by zero");
     // int / int -> integer result (floor division, like //);
     // float involved anywhere (asFloat) -> float result
     if (!asFloat && isIntValue(a) && isIntValue(b)) return pyFloorDiv(a, b);
     return a / b;
   }
   function pyFloorDiv(a, b) {
-    if (b === 0) throw new Error("ZeroDivisionError: 0으로 나눌 수 없습니다");
+    if (b === 0) throw new Error("ZeroDivisionError: cannot divide by zero");
     if (typeof a === "bigint" || typeof b === "bigint") {
       let q = BigInt(a) / BigInt(b);
       if (q < 0n && BigInt(a) % BigInt(b) !== 0n) q -= 1n; // floor toward -inf
@@ -494,7 +510,7 @@
     return Math.floor(a / b);
   }
   function pyMod(a, b) {
-    if (b === 0) throw new Error("ZeroDivisionError: 0으로 나눌 수 없습니다");
+    if (b === 0) throw new Error("ZeroDivisionError: cannot divide by zero");
     if (typeof a === "bigint" || typeof b === "bigint") {
       let r = BigInt(a) % BigInt(b);
       if (r !== 0n && (r < 0n) !== (BigInt(b) < 0n)) r += BigInt(b);
@@ -506,7 +522,7 @@
   }
   function pyPow(a, b) {
     if ((typeof a === "bigint") && (typeof b === "bigint")) {
-      if (b < 0n) throw new Error("정수의 음수 거듭제곱은 float 결과를 만들 수 없습니다");
+      if (b < 0n) throw new Error("ValueError: integer to a negative integer power");
       return a ** b;
     }
     // integer base with non-negative integer exponent: keep exact precision
@@ -528,8 +544,8 @@
       case "in":
         if (typeof b === "string") return b.includes(String(a));
         if (Array.isArray(b)) return b.some(x => pyEqual(x, a));
-        throw new Error("TypeError: 'in' 대상이 시퀀스가 아닙니다");
-      default: throw new Error("알 수 없는 비교 연산: " + op);
+        throw new Error("TypeError: 'in' requires a sequence");
+      default: throw new Error("Unknown comparison operator: " + op);
     }
   }
 
@@ -539,13 +555,19 @@
         if (node.isFloat) { lastFloat = true; return parseFloat(node.raw); }
         lastFloat = false;
         const v = node.raw;
+        if (node.base) {
+          // Base-prefixed integer literal (hex / binary / octal): always an int
+          const prefix = node.base === 16 ? "0x" : node.base === 2 ? "0b" : "0o";
+          const big = BigInt(prefix + v);
+          return big <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(big) : big;
+        }
         if (/^\d+$/.test(v) && !Number.isSafeInteger(Number(v))) return BigInt(v); // keep precision
         return Number(v);
       }
       case "Str": return node.value;
       case "Const": return node.value;
       case "Name": {
-        if (!(node.id in env)) throw new Error("NameError: 이름 '" + node.id + "'을(를) 찾을 수 없습니다");
+        if (!(node.id in env)) throw new Error("NameError: name '" + node.id + "' is not defined");
         const v = env[node.id];
         lastFloat = floatNames.has(node.id) || (typeof v === "number" && !Number.isInteger(v));
         return v;
@@ -565,7 +587,7 @@
           case "//": return pyFloorDiv(l, r);
           case "%": return pyMod(l, r);
           case "**": return pyPow(l, r);
-          default: throw new Error("알 수 없는 연산: " + node.op);
+          default: throw new Error("Unknown operator: " + node.op);
         }
       }
       case "Unary": {
@@ -582,22 +604,22 @@
           if (typeof v === "number") { lastFloat = false; return Math.trunc(v); }
           if (typeof v === "string") {
             const n = parseInt(v, 10);
-            if (Number.isNaN(n)) throw new Error("ValueError: 정수로 변환할 수 없는 문자열: " + pyRepr(v));
+            if (Number.isNaN(n)) throw new Error("ValueError: invalid literal for int(): " + pyRepr(v));
             lastFloat = false;
             return n;
           }
-          throw new Error("TypeError: int()로 변환할 수 없는 값: " + pyRepr(v));
+          throw new Error("TypeError: int() cannot convert this value: " + pyRepr(v));
         }
         // float cast
         if (typeof v === "bigint") { lastFloat = true; return Number(v); }
         if (typeof v === "number") { lastFloat = true; return v; }
         if (typeof v === "string") {
           const f = parseFloat(v);
-          if (Number.isNaN(f)) throw new Error("ValueError: 실수로 변환할 수 없는 문자열: " + pyRepr(v));
+          if (Number.isNaN(f)) throw new Error("ValueError: invalid literal for float(): " + pyRepr(v));
           lastFloat = true;
           return f;
         }
-        throw new Error("TypeError: float()로 변환할 수 없는 값: " + pyRepr(v));
+        throw new Error("TypeError: float() cannot convert this value: " + pyRepr(v));
       }
       case "BoolOp": {
         const l = evaluate(node.left, env);
@@ -615,7 +637,7 @@
       }
       case "Call": {
         const fn = evaluate(node.func, env);
-        if (typeof fn !== "function") throw new Error("TypeError: 호출할 수 없는 값: " + pyRepr(fn));
+        if (typeof fn !== "function") throw new Error("TypeError: not callable: " + pyRepr(fn));
         const args = node.args.map(a => evaluate(a, env));
         const result = fn(...args);
         const fromMath = node.func.type === "Attribute" && node.func.obj.type === "Name" && node.func.obj.id === "math";
@@ -629,7 +651,7 @@
           lastFloat = typeof v === "number" && !Number.isInteger(v);
           return v;
         }
-        throw new Error("AttributeError: 속성 '" + node.attr + "'을(를) 찾을 수 없습니다");
+        throw new Error("AttributeError: object has no attribute '" + node.attr + "'");
       }
       case "Subscript": {
         const obj = evaluate(node.obj, env);
@@ -637,12 +659,12 @@
         if (typeof obj === "string" || Array.isArray(obj)) {
           let i = typeof idx === "bigint" ? Number(idx) : idx;
           if (i < 0) i += obj.length;
-          if (i < 0 || i >= obj.length) throw new Error("IndexError: 인덱스 범위 초과");
+          if (i < 0 || i >= obj.length) throw new Error("IndexError: out of range");
           return obj[i];
         }
-        throw new Error("TypeError: 인덱싱할 수 없는 값: " + pyRepr(obj));
+        throw new Error("TypeError: not subscriptable: " + pyRepr(obj));
       }
-      default: throw new Error("구현되지 않은 노드: " + node.type);
+      default: throw new Error("Unimplemented node: " + node.type);
     }
   }
 
@@ -680,6 +702,8 @@
   const EXAMPLES = [
     "2 + 3 * 4",
     "(2 + 3) * 4",
+    "0x5 + 0x7",
+    "0xFF * 2",
     "2 ** 10",
     "17 // 5",
     "-17 // 5",
